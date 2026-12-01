@@ -34,16 +34,40 @@ final class MixerController: ObservableObject {
     private var defaultOutputListener: AudioObjectPropertyListenerBlock?
     private var outputPropertyListener: AudioObjectPropertyListenerBlock?
     private var observedOutputDevice = AudioObjectID(kAudioObjectUnknown)
+    private var processListListener: AudioObjectPropertyListenerBlock?
+    private var runningOutputListeners: [AudioObjectID: AudioObjectPropertyListenerBlock] = [:]
+    private var processRefreshScheduled = false
+    private var wakeObserver: NSObjectProtocol?
 
     init() {
         volumes = defaults.dictionary(forKey: volumesKey) as? [String: Double] ?? [:]
         lastAudibleVolumes = defaults.dictionary(forKey: audibleVolumesKey) as? [String: Double] ?? [:]
         refresh()
         installDefaultOutputListener()
+        installProcessListeners()
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            // Audio graphs (taps, aggregate devices) can be invalidated across sleep; rebuild them
+            // once the audio hardware has settled.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                MainActor.assumeIsolated { self?.rebuildSessions() }
+            }
+        }
     }
 
     deinit {
         softwareRefreshTimer?.invalidate()
+        if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
+        if let processListListener {
+            var address = Self.processListAddress()
+            AudioObjectRemovePropertyListenerBlock(CoreAudioSystem.system, &address,
+                                                   propertyQueue, processListListener)
+        }
+        for (objectID, listener) in runningOutputListeners {
+            var address = Self.runningOutputAddress()
+            AudioObjectRemovePropertyListenerBlock(objectID, &address, propertyQueue, listener)
+        }
         if let defaultOutputListener {
             var address = Self.defaultOutputAddress()
             AudioObjectRemovePropertyListenerBlock(CoreAudioSystem.system, &address,
@@ -313,6 +337,72 @@ final class MixerController: ObservableObject {
     nonisolated private static func outputAddress(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
         AudioObjectPropertyAddress(mSelector: selector,
                                    mScope: kAudioDevicePropertyScopeOutput,
+                                   mElement: kAudioObjectPropertyElementMain)
+    }
+
+    /// Watches for apps starting or stopping audio output, so remembered volumes are applied
+    /// (and unneeded taps released) even while the panel is closed.
+    private func installProcessListeners() {
+        var address = Self.processListAddress()
+        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.scheduleProcessRefresh() }
+        }
+        if AudioObjectAddPropertyListenerBlock(CoreAudioSystem.system, &address,
+                                               propertyQueue, listener) == noErr {
+            processListListener = listener
+        }
+        syncRunningOutputListeners()
+    }
+
+    /// Keeps one "is running output" listener per Core Audio process object.
+    private func syncRunningOutputListeners() {
+        guard let ids = try? CoreAudioSystem.processObjectIDs() else { return }
+        let current = Set(ids)
+        for (objectID, listener) in runningOutputListeners where !current.contains(objectID) {
+            var address = Self.runningOutputAddress()
+            AudioObjectRemovePropertyListenerBlock(objectID, &address, propertyQueue, listener)
+            runningOutputListeners.removeValue(forKey: objectID)
+        }
+        for objectID in current where runningOutputListeners[objectID] == nil {
+            var address = Self.runningOutputAddress()
+            let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.scheduleProcessRefresh() }
+            }
+            if AudioObjectAddPropertyListenerBlock(objectID, &address, propertyQueue, listener) == noErr {
+                runningOutputListeners[objectID] = listener
+            }
+        }
+    }
+
+    /// Coalesces bursts of process notifications into one refresh.
+    private func scheduleProcessRefresh() {
+        guard !processRefreshScheduled else { return }
+        processRefreshScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.processRefreshScheduled = false
+                self.syncRunningOutputListeners()
+                self.refreshProcesses()
+            }
+        }
+    }
+
+    private func rebuildSessions() {
+        sessions.removeAll()
+        failedTapIDs.removeAll()
+        refresh()
+    }
+
+    nonisolated private static func processListAddress() -> AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList,
+                                   mScope: kAudioObjectPropertyScopeGlobal,
+                                   mElement: kAudioObjectPropertyElementMain)
+    }
+
+    nonisolated private static func runningOutputAddress() -> AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyIsRunningOutput,
+                                   mScope: kAudioObjectPropertyScopeGlobal,
                                    mElement: kAudioObjectPropertyElementMain)
     }
 
