@@ -212,12 +212,13 @@ final class MixerController: ObservableObject {
         do {
             let processIDs = try CoreAudioSystem.processObjectIDs()
             let newProcesses = try CoreAudioSystem.processes(objectIDs: processIDs)
-            // Only apps that are playing get taps; idle ones are listed so their volume can be preset.
-            let playing = newProcesses.filter(\.isPlaying)
-            let activeIDs = Set(playing.flatMap(\.objectIDs))
-            sessions = sessions.filter { activeIDs.contains($0.key) }
-            failedTapIDs.formIntersection(activeIDs)
-            activeProcesses = playing
+            // Adjusted apps keep their taps while idle (until their audio object goes away), so
+            // resuming playback never starts at the unadjusted volume. The trade-off is that the
+            // purple recording indicator stays on while such an app is running.
+            let existingIDs = Set(processIDs)
+            sessions = sessions.filter { existingIDs.contains($0.key) }
+            failedTapIDs.formIntersection(existingIDs)
+            activeProcesses = newProcesses
             let visibleProcesses: [AudioProcess]
             if Date() < keepVisibleUntil {
                 let newKeys = Set(newProcesses.map(\.id))

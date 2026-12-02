@@ -115,8 +115,9 @@ enum CoreAudioSystem {
                         .contains(where: { $0.activationPolicy == .regular })
                 else { return nil }
             }
-            // Taps only cover the objects that are actually playing.
-            let objectIDs = (playing.isEmpty ? members : playing).map(\.id).sorted()
+            // Cover every audio object of the app, playing or not, so a tap is already in place
+            // the moment an idle one starts playing.
+            let objectIDs = members.map(\.id).sorted()
             return AudioProcess(id: key, objectIDs: objectIDs, bundleID: first.bundleID,
                                 name: first.name, icon: first.icon, isPlaying: !playing.isEmpty)
         }
