@@ -126,6 +126,25 @@ enum CoreAudioSystem {
 
     @MainActor private static func owningApp(for pid: pid_t, running: NSRunningApplication?) -> (bundleID: String, name: String, icon: NSImage?)? {
         if let cached = ownerCache[pid] { return cached }
+        // Ask macOS which app this process works for first. WebKit's media process
+        // ("<App> Graphics and Media", bundle com.apple.WebKit.GPU) is launched by launchd, so
+        // its parent chain never reaches Safari, but Safari is recorded as responsible for it.
+        var owner: (bundleID: String, name: String, icon: NSImage?)?
+        if let responsible = responsiblePID(for: pid), responsible != pid {
+            owner = appOwner(startingAt: responsible, running: NSRunningApplication(processIdentifier: responsible))
+        }
+        if owner == nil {
+            owner = appOwner(startingAt: pid, running: running)
+        }
+        if let owner {
+            if ownerCache.count > 500 { ownerCache.removeAll() }
+            ownerCache[pid] = owner
+        }
+        return owner
+    }
+
+    /// Walks up from `pid` through parent processes to the first enclosing `.app` bundle.
+    private static func appOwner(startingAt pid: pid_t, running: NSRunningApplication?) -> (bundleID: String, name: String, icon: NSImage?)? {
         var ancestorPID = pid
         var candidate = running
         for _ in 0..<8 {
@@ -137,11 +156,8 @@ enum CoreAudioSystem {
                         let name = (bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
                             ?? (bundle.object(forInfoDictionaryKey: "CFBundleName") as? String)
                             ?? appURL.deletingPathExtension().lastPathComponent
-                        let owner = (bundleID: identifier, name: name,
-                                     icon: NSWorkspace.shared.icon(forFile: appURL.path))
-                        if ownerCache.count > 500 { ownerCache.removeAll() }
-                        ownerCache[pid] = owner
-                        return owner
+                        return (bundleID: identifier, name: name,
+                                icon: NSWorkspace.shared.icon(forFile: appURL.path))
                     }
                 }
             }
@@ -153,6 +169,22 @@ enum CoreAudioSystem {
             candidate = NSRunningApplication(processIdentifier: ancestorPID)
         }
         return nil
+    }
+
+    private typealias ResponsiblePIDFunction = @convention(c) (pid_t) -> pid_t
+
+    /// `responsibility_get_pid_responsible_for_pid` is private libSystem API (used by Activity
+    /// Monitor-style tools); it is looked up at runtime so a missing symbol just disables it.
+    private static let responsiblePIDFunction: ResponsiblePIDFunction? = {
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), // RTLD_DEFAULT
+                                 "responsibility_get_pid_responsible_for_pid") else { return nil }
+        return unsafeBitCast(symbol, to: ResponsiblePIDFunction.self)
+    }()
+
+    private static func responsiblePID(for pid: pid_t) -> pid_t? {
+        guard let function = responsiblePIDFunction else { return nil }
+        let responsible = function(pid)
+        return responsible > 0 ? responsible : nil
     }
 
     static func outputDevices() throws -> [AudioOutputDevice] {
