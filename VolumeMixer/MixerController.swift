@@ -212,15 +212,17 @@ final class MixerController: ObservableObject {
         do {
             let processIDs = try CoreAudioSystem.processObjectIDs()
             let newProcesses = try CoreAudioSystem.processes(objectIDs: processIDs)
-            let activeIDs = Set(newProcesses.flatMap(\.objectIDs))
+            // Only apps that are playing get taps; idle ones are listed so their volume can be preset.
+            let playing = newProcesses.filter(\.isPlaying)
+            let activeIDs = Set(playing.flatMap(\.objectIDs))
             sessions = sessions.filter { activeIDs.contains($0.key) }
             failedTapIDs.formIntersection(activeIDs)
-            activeProcesses = newProcesses
+            activeProcesses = playing
             let visibleProcesses: [AudioProcess]
             if Date() < keepVisibleUntil {
                 let newKeys = Set(newProcesses.map(\.id))
                 visibleProcesses = (newProcesses + processes.filter { !newKeys.contains($0.id) })
-                    .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                    .sorted(by: AudioProcess.listOrder)
             } else {
                 visibleProcesses = newProcesses
             }

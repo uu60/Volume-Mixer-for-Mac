@@ -9,11 +9,20 @@ struct AudioProcess: Identifiable, Equatable {
     let bundleID: String
     let name: String
     let icon: NSImage?
+    /// False for apps that have opened audio but aren't playing right now.
+    let isPlaying: Bool
 
     var storageKey: String { id }
 
+    /// Playing apps first, then idle ones, each alphabetical.
+    static func listOrder(_ lhs: AudioProcess, _ rhs: AudioProcess) -> Bool {
+        if lhs.isPlaying != rhs.isPlaying { return lhs.isPlaying }
+        return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+    }
+
     static func == (lhs: AudioProcess, rhs: AudioProcess) -> Bool {
         lhs.id == rhs.id && lhs.objectIDs == rhs.objectIDs && lhs.name == rhs.name
+            && lhs.isPlaying == rhs.isPlaying
     }
 }
 
@@ -66,17 +75,18 @@ enum CoreAudioSystem {
         let ownPID = ProcessInfo.processInfo.processIdentifier
         let ownBundleID = Bundle.main.bundleIdentifier
 
-        let audioObjects: [(id: AudioObjectID, pid: pid_t, bundleID: String, name: String, icon: NSImage?)] = ids.compactMap { objectID in
+        let audioObjects: [(id: AudioObjectID, pid: pid_t, bundleID: String, name: String, icon: NSImage?,
+                            isRunning: Bool, hasOwnerApp: Bool)] = ids.compactMap { objectID in
             guard let rawPID = try? uint32Property(
                 object: objectID,
                 selector: kAudioProcessPropertyPID
             ) else { return nil }
             let pid = pid_t(bitPattern: rawPID)
-            guard pid != ownPID,
-            let isRunning = try? uint32Property(
+            guard pid != ownPID else { return nil }
+            let isRunning = ((try? uint32Property(
                 object: objectID,
                 selector: kAudioProcessPropertyIsRunningOutput
-            ), isRunning != 0 else { return nil }
+            )) ?? 0) != 0
 
             let running = NSRunningApplication(processIdentifier: pid)
             let bundleID = (try? stringProperty(
@@ -89,17 +99,28 @@ enum CoreAudioSystem {
             let owner = owningApp(for: pid, running: running)
             return (objectID, pid, owner?.bundleID ?? bundleID,
                     owner?.name ?? running?.localizedName ?? (bundleID.isEmpty ? "Process \(pid)" : bundleID),
-                    owner?.icon ?? running?.icon)
+                    owner?.icon ?? running?.icon, isRunning, owner != nil)
         }
         let groups = Dictionary(grouping: audioObjects) { object in
             object.bundleID.isEmpty ? "pid:\(object.pid)" : object.bundleID
         }
-        return groups.map { key, members in
+        return groups.compactMap { key, members in
             let first = members[0]
-            return AudioProcess(id: key, objectIDs: members.map(\.id).sorted(),
-                                bundleID: first.bundleID, name: first.name, icon: first.icon)
+            let playing = members.filter(\.isRunning)
+            if playing.isEmpty {
+                // Idle: only keep apps the user would recognize (a regular, Dock-visible app or one
+                // of its helpers), not background daemons that merely opened audio.
+                guard first.hasOwnerApp,
+                      NSRunningApplication.runningApplications(withBundleIdentifier: first.bundleID)
+                        .contains(where: { $0.activationPolicy == .regular })
+                else { return nil }
+            }
+            // Taps only cover the objects that are actually playing.
+            let objectIDs = (playing.isEmpty ? members : playing).map(\.id).sorted()
+            return AudioProcess(id: key, objectIDs: objectIDs, bundleID: first.bundleID,
+                                name: first.name, icon: first.icon, isPlaying: !playing.isEmpty)
         }
-        .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        .sorted(by: AudioProcess.listOrder)
     }
 
     @MainActor private static func owningApp(for pid: pid_t, running: NSRunningApplication?) -> (bundleID: String, name: String, icon: NSImage?)? {

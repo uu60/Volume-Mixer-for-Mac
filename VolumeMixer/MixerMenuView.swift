@@ -8,7 +8,7 @@ struct MixerMenuView: View {
     @State private var isRefreshHovered = false
 
     static func panelHeight(deviceCount: Int) -> CGFloat {
-        333 + CGFloat(deviceCount) * 29
+        423 + CGFloat(deviceCount) * 29
     }
 
     var body: some View {
@@ -33,16 +33,16 @@ struct MixerMenuView: View {
             .padding(.top, 7)
             ScrollView {
                 if controller.processes.isEmpty {
-                    Text("No apps are playing audio")
+                    Text("No apps are using audio")
                         .font(.body)
                         .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 170, alignment: .center)
+                        .frame(maxWidth: .infinity, minHeight: 260, alignment: .center)
                 } else {
                     processList
                 }
             }
             .scrollIndicators(.visible)
-            .frame(height: 170)
+            .frame(height: 260)
             Divider()
             Button("Sound Settings…") { controller.openSoundSettings() }
                 .buttonStyle(.plain)
@@ -142,9 +142,23 @@ struct MixerMenuView: View {
 
     @ViewBuilder
     private var processList: some View {
-        LazyVStack(spacing: 2) {
-            ForEach(controller.processes) { process in
-                processRow(process)
+        // One ForEach over the playing-first list keeps each row's identity stable when an app
+        // starts or stops playing. Two ForEach sections in a lazy stack left a stale row behind
+        // (wrong value, slider bound to old data) when an app moved between them.
+        let processes = controller.processes
+        VStack(spacing: 2) {
+            ForEach(Array(processes.enumerated()), id: \.element.id) { index, process in
+                VStack(spacing: 2) {
+                    if !process.isPlaying && (index == 0 || processes[index - 1].isPlaying) {
+                        Text("Not playing")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.leading, 6)
+                            .padding(.top, index == 0 ? 0 : 6)
+                    }
+                    processRow(process)
+                }
             }
         }
         .padding(.horizontal, 10)
@@ -165,11 +179,13 @@ struct MixerMenuView: View {
             }
             .scaledToFit()
             .frame(width: 24, height: 24)
+            .opacity(process.isPlaying ? 1 : 0.55)
 
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
                     Text(process.name)
                         .lineLimit(1)
+                        .foregroundStyle(process.isPlaying ? Color.primary : Color.secondary)
                     Spacer()
                     Text("\(Int((controller.volume(for: process) * 100).rounded()))%")
                         .font(.caption.monospacedDigit())
