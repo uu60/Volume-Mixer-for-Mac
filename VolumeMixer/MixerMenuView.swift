@@ -32,16 +32,24 @@ struct MixerMenuView: View {
             .padding(.horizontal, 14)
             .padding(.top, 7)
             ScrollView {
-                if controller.processes.isEmpty {
-                    Text("No apps are using audio")
-                        .font(.body)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 260, alignment: .center)
-                } else {
-                    processList
+                Group {
+                    if controller.processes.isEmpty {
+                        Text("No apps are using audio")
+                            .font(.body)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 260, alignment: .center)
+                    } else {
+                        processList
+                    }
                 }
+                // Inside the scroll content so it can reach the NSScrollView: float the scroller
+                // over the rows instead of reserving a column, even with scroll bars set to "Always".
+                .background(OverlayScrollerStyle())
             }
-            .scrollIndicators(.visible)
+            // SwiftUI reserves the scroller's width whenever indicators may show (even `.hidden`
+            // when scroll bars are set to "Always"). `.never` gives rows the full width, and
+            // OverlayScrollerStyle adds back an overlay scroller that shows only while scrolling.
+            .scrollIndicators(.never)
             .frame(height: 260)
             Divider()
             Button("Sound Settings…") { controller.openSoundSettings() }
@@ -264,5 +272,61 @@ private enum DeviceIconCache {
         guard let image = NSImage(contentsOf: url) else { return nil }
         images[url] = image
         return image
+    }
+}
+
+/// Gives the enclosing NSScrollView an overlay scroller, which draws on top of the content and
+/// only appears while scrolling. Used with `.scrollIndicators(.never)` so the list keeps its
+/// full width.
+private struct OverlayScrollerStyle: NSViewRepresentable {
+    func makeNSView(context: Context) -> OverlayScrollerView { OverlayScrollerView() }
+    func updateNSView(_ view: OverlayScrollerView, context: Context) { view.apply() }
+
+    final class OverlayScrollerView: NSView {
+        private var observer: NSObjectProtocol?
+
+        override func layout() {
+            super.layout()
+            apply()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            apply()
+            DispatchQueue.main.async { [weak self] in self?.apply() }
+            if observer == nil {
+                // AppKit resets the style when the system preference changes; set it again.
+                observer = NotificationCenter.default.addObserver(
+                    forName: NSScroller.preferredScrollerStyleDidChangeNotification,
+                    object: nil, queue: .main
+                ) { [weak self] _ in
+                    DispatchQueue.main.async { self?.apply() }
+                }
+            }
+        }
+
+        func apply() {
+            guard let scrollView = enclosingScrollView ?? findScrollView() else { return }
+            if scrollView.scrollerStyle != .overlay { scrollView.scrollerStyle = .overlay }
+            if !scrollView.hasVerticalScroller { scrollView.hasVerticalScroller = true }
+            scrollView.autohidesScrollers = true
+        }
+
+        /// The background view may sit beside, not inside, SwiftUI's scroll view; look upward.
+        private func findScrollView() -> NSScrollView? {
+            var view: NSView? = superview
+            while let current = view {
+                if let scrollView = current as? NSScrollView { return scrollView }
+                if let scrollView = current.subviews.lazy.compactMap({ $0 as? NSScrollView }).first {
+                    return scrollView
+                }
+                view = current.superview
+            }
+            return nil
+        }
+
+        deinit {
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+        }
     }
 }
