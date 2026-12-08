@@ -4,12 +4,8 @@ struct MixerMenuView: View {
     @ObservedObject var controller: MixerController
     @State private var hoveredDeviceID: UInt32?
     @State private var hoveredProcessID: String?
-    @State private var isSettingsHovered = false
     @State private var isRefreshHovered = false
-
-    static func panelHeight(deviceCount: Int) -> CGFloat {
-        423 + CGFloat(deviceCount) * 29
-    }
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(spacing: 0) {
@@ -37,7 +33,7 @@ struct MixerMenuView: View {
                         Text("No apps are using audio")
                             .font(.body)
                             .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, minHeight: 260, alignment: .center)
+                            .frame(maxWidth: .infinity, minHeight: 60, alignment: .center)
                     } else {
                         processList
                     }
@@ -50,95 +46,91 @@ struct MixerMenuView: View {
             // when scroll bars are set to "Always"). `.never` gives rows the full width, and
             // OverlayScrollerStyle adds back an overlay scroller that shows only while scrolling.
             .scrollIndicators(.never)
-            .frame(height: 260)
-            Divider()
-            Button("Sound Settings…") { controller.openSoundSettings() }
-                .buttonStyle(.plain)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .contentShape(Rectangle())
-                .background(
-                    RoundedRectangle(cornerRadius: 12)
-                        .fill(isSettingsHovered ? Color.primary.opacity(0.09) : .clear)
-                )
-                .padding(.horizontal, 6)
-                .padding(.bottom, 5)
-                .onHover { isSettingsHovered = $0 }
+            .frame(height: appListHeight)
         }
-        .frame(width: 290, height: Self.panelHeight(deviceCount: controller.devices.count))
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .alert("Volume Mixer", isPresented: errorIsPresented) {
-            Button("OK", role: .cancel) { controller.errorMessage = nil }
-        } message: {
-            Text(controller.errorMessage ?? "Unknown error")
-        }
+        // Hosted in a menu item: the menu sizes itself to this view's fitting size.
+        .frame(width: 290)
+        .padding(.bottom, 4)
+        // Menu windows never become key, so controls would draw inactive (gray sliders).
+        .environment(\.controlActiveState, .key)
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Sound").font(.headline)
             HStack(spacing: 8) {
-                Button { controller.toggleSystemMute() } label: {
-                    Image(systemName: controller.systemMuted ? "speaker.slash.fill" : "speaker.fill")
-                        .foregroundStyle(controller.canAdjustSystemVolume ? Color.primary : Color.secondary.opacity(0.5))
+                // Like the system Sound menu: the end icons step the volume down / up.
+                Button { stepSystemVolume(by: -1) } label: {
+                    Image(systemName: "speaker.fill")
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .allowsHitTesting(controller.canAdjustSystemVolume)
-                .help(controller.systemMuted ? "Unmute output" : "Mute output")
+                .buttonStyle(VolumeStepButtonStyle())
+                .disabled(!controller.canAdjustSystemVolume)
+                .help("Turn volume down")
                 Slider(value: systemVolumeBinding, in: 0...1) { editing in
                     if !editing { controller.playVolumeFeedback() }
                 }
                     .tint(.accentColor)
                     .disabled(!controller.canAdjustSystemVolume)
                     .frame(height: 20)
-                Image(systemName: "speaker.wave.3.fill")
-                    .foregroundStyle(controller.canAdjustSystemVolume ? Color.primary : Color.secondary.opacity(0.5))
+                Button { stepSystemVolume(by: 1) } label: {
+                    Image(systemName: "speaker.wave.3.fill")
+                        .frame(width: 24, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(VolumeStepButtonStyle())
+                .disabled(!controller.canAdjustSystemVolume)
+                .help("Turn volume up")
             }
         }
-        .padding(14)
+        // Close to the system Sound menu; the menu itself already insets its content by 5pt.
+        .padding(.horizontal, 14)
+        .padding(.top, 8)
+        .padding(.bottom, 9)
+    }
+
+    /// One step of the volume keys: 1/16 of the range, snapped to the step grid.
+    private func stepSystemVolume(by steps: Double) {
+        let stepped = ((controller.systemVolume * 16).rounded() + steps) / 16
+        controller.setSystemVolume(min(max(stepped, 0), 1))
+        controller.playVolumeFeedback()
     }
 
     private var outputSection: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Output").font(.headline)
                 .padding(.leading, 4)
-            VStack(spacing: 1) {
+            // 32pt pitch, like the system Sound menu.
+            VStack(spacing: 0) {
                     ForEach(controller.devices) { device in
+                        let isSelected = device.id == controller.selectedDeviceID
                         Button { controller.chooseDevice(device.id) } label: {
-                            HStack(spacing: 8) {
-                                Group {
-                                    if let url = device.iconURL, let icon = DeviceIconCache.image(for: url) {
-                                        Image(nsImage: icon)
-                                            .resizable()
-                                            .scaledToFit()
-                                    } else {
-                                        Image(systemName: device.symbolName)
-                                            .resizable()
-                                            .scaledToFit()
-                                            .padding(3)
-                                    }
-                                }
-                                .frame(width: 22, height: 22)
+                            HStack(spacing: 9) {
+                                // Control Center style: the selected device gets a filled disc
+                                // (white with an accent symbol in Dark Mode, accent with a white
+                                // symbol in Light Mode); the others a translucent gray disc.
+                                let dark = colorScheme == .dark
+                                Image(systemName: device.symbolName)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(isSelected ? (dark ? Color.accentColor : Color.white) : Color.primary)
+                                    .frame(width: 26, height: 26)
+                                    .background(
+                                        Circle().fill(isSelected ? (dark ? Color.white : Color.accentColor)
+                                                                 : Color.primary.opacity(0.1))
+                                    )
                                 Text(device.name).lineLimit(1)
                                 Spacer(minLength: 0)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 8)
+                            .padding(.horizontal, 4)
                             .padding(.vertical, 3)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .background(
-                            RoundedRectangle(cornerRadius: 12)
-                                .fill(device.id == controller.selectedDeviceID
-                                      ? Color.accentColor.opacity(0.20)
-                                      : (hoveredDeviceID == device.id ? Color.primary.opacity(0.09) : .clear))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12)
-                                .strokeBorder(device.id == controller.selectedDeviceID
-                                              ? Color.accentColor.opacity(0.35) : .clear, lineWidth: 1)
+                            RoundedRectangle(cornerRadius: 10)
+                                .fill(hoveredDeviceID == device.id ? Color.primary.opacity(0.07) : .clear)
                         )
                         .onHover { hoveredDeviceID = $0 ? device.id : nil }
                     }
@@ -148,33 +140,24 @@ struct MixerMenuView: View {
         .padding(.vertical, 6)
     }
 
-    @ViewBuilder
     private var processList: some View {
-        // One ForEach over the playing-first list keeps each row's identity stable when an app
-        // starts or stops playing. Two ForEach sections in a lazy stack left a stale row behind
-        // (wrong value, slider bound to old data) when an app moved between them.
-        let processes = controller.processes
-        VStack(spacing: 2) {
-            ForEach(Array(processes.enumerated()), id: \.element.id) { index, process in
-                VStack(spacing: 2) {
-                    if !process.isPlaying && (index == 0 || processes[index - 1].isPlaying) {
-                        Text("Not playing")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.leading, 6)
-                            .padding(.top, index == 0 ? 0 : 6)
-                    }
-                    processRow(process)
-                }
+        // A single ForEach keyed by process ID keeps each cell's identity (and slider binding)
+        // stable when an app starts or stops playing; separate sections left stale rows before.
+        // Playing apps come first; idle ones are dimmed instead of getting their own header.
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
+                  spacing: 4) {
+            ForEach(controller.processes) { process in
+                processRow(process)
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
     }
 
+    /// One cell of the two-column grid: a 28pt icon and a short slider, no card,
+    /// a light highlight on hover. Idle apps get a faded icon and slider fill.
     private func processRow(_ process: AudioProcess) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             Group {
                 if let icon = process.icon {
                     Image(nsImage: icon)
@@ -186,43 +169,34 @@ struct MixerMenuView: View {
                 }
             }
             .scaledToFit()
-            .frame(width: 24, height: 24)
-            .opacity(process.isPlaying ? 1 : 0.55)
+            .frame(width: 28, height: 28)
+            .opacity(process.isPlaying ? 1 : 0.5)
 
-            VStack(alignment: .leading, spacing: 5) {
-                HStack {
-                    Text(process.name)
-                        .lineLimit(1)
-                        .foregroundStyle(process.isPlaying ? Color.primary : Color.secondary)
-                    Spacer()
-                    Text("\(Int((controller.volume(for: process) * 100).rounded()))%")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .frame(width: 38, alignment: .trailing)
-                }
-                .offset(y: 2)
-                Slider(value: volumeBinding(for: process), in: 0...1) { editing in
-                    if !editing { controller.playVolumeFeedback(volume: controller.volume(for: process)) }
-                }
-                    .tint(.accentColor)
+            Slider(value: volumeBinding(for: process), in: 0...1) { editing in
+                if !editing { controller.playVolumeFeedback(volume: controller.volume(for: process)) }
             }
-
-            Button {
-                controller.toggleMute(for: process)
-            } label: {
-                Image(systemName: controller.isMuted(process) ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                    .frame(width: 18)
-            }
-            .buttonStyle(.plain)
-            .help(controller.isMuted(process) ? "Unmute" : "Mute")
+                .tint(process.isPlaying ? Color.accentColor : Color.accentColor.opacity(0.45))
+                .controlSize(.small)
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 4)
         .padding(.vertical, 3)
         .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(Color.primary.opacity(hoveredProcessID == process.id ? 0.09 : 0.035))
+            RoundedRectangle(cornerRadius: 10)
+                .fill(hoveredProcessID == process.id ? Color.primary.opacity(0.07) : .clear)
         )
+        .contentShape(RoundedRectangle(cornerRadius: 10))
+        // The name only shows on hover.
+        .help(process.name)
         .onHover { hoveredProcessID = $0 ? process.id : nil }
+    }
+
+    /// Fits the list to its rows (two apps per 34pt row, 4pt apart),
+    /// scrolling only past 260pt.
+    private var appListHeight: CGFloat {
+        let processes = controller.processes
+        guard !processes.isEmpty else { return 60 }
+        let rows = CGFloat((processes.count + 1) / 2)
+        return min(rows * 34 + (rows - 1) * 4 + 10, 260)
     }
 
     private var systemVolumeBinding: Binding<Double> {
@@ -239,12 +213,6 @@ struct MixerMenuView: View {
         )
     }
 
-    private var errorIsPresented: Binding<Bool> {
-        Binding(
-            get: { controller.errorMessage != nil },
-            set: { if !$0 { controller.errorMessage = nil } }
-        )
-    }
 }
 
 private struct RefreshButtonStyle: ButtonStyle {
@@ -258,20 +226,6 @@ private struct RefreshButtonStyle: ButtonStyle {
                     .fill(configuration.isPressed ? Color.primary.opacity(0.18)
                           : (isHovered ? Color.primary.opacity(0.10) : .clear))
             )
-    }
-}
-
-/// Device icons come from image files; loading them in `body` re-decoded them on every
-/// re-render (e.g. each volume change), which made them flicker. Load each file once.
-@MainActor
-private enum DeviceIconCache {
-    private static var images: [URL: NSImage] = [:]
-
-    static func image(for url: URL) -> NSImage? {
-        if let cached = images[url] { return cached }
-        guard let image = NSImage(contentsOf: url) else { return nil }
-        images[url] = image
-        return image
     }
 }
 
@@ -328,5 +282,18 @@ private struct OverlayScrollerStyle: NSViewRepresentable {
         deinit {
             if let observer { NotificationCenter.default.removeObserver(observer) }
         }
+    }
+}
+
+/// The system Sound menu's end icons: gray at rest, full black (white in Dark Mode) while
+/// pressed, faded when the device's volume can't be changed.
+private struct VolumeStepButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(!isEnabled ? AnyShapeStyle(Color.secondary.opacity(0.5))
+                             : configuration.isPressed ? AnyShapeStyle(Color.primary)
+                             : AnyShapeStyle(Color.secondary))
     }
 }

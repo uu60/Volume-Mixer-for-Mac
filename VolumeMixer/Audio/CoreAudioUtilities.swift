@@ -30,7 +30,6 @@ struct AudioOutputDevice: Identifiable, Hashable {
     let id: AudioObjectID
     let uid: String
     let name: String
-    let iconURL: URL?
     let symbolName: String
 }
 
@@ -211,7 +210,7 @@ enum CoreAudioSystem {
             else { return nil }
             guard name != "Volume Mixer Private Device" else { return nil }
             return AudioOutputDevice(id: id, uid: uid, name: name,
-                                     iconURL: deviceIconURL(id), symbolName: deviceSymbol(transport: transport, name: name))
+                                     symbolName: deviceSymbol(transport: transport, name: name))
         }
         .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
@@ -242,20 +241,6 @@ enum CoreAudioSystem {
         let main = (try? stringProperty(object: device.id, selector: kAudioAggregateDevicePropertyMainSubDevice))
             .flatMap { uids.contains($0) ? $0 : nil } ?? first
         return (main, uids)
-    }
-
-    private static func deviceIconURL(_ device: AudioObjectID) -> URL? {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyIcon,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        guard AudioObjectHasProperty(device, &address) else { return nil }
-        var icon: Unmanaged<CFURL>?
-        var size = UInt32(MemoryLayout<CFURL?>.size)
-        let status = AudioObjectGetPropertyData(device, &address, 0, nil, &size, &icon)
-        guard status == noErr, let icon else { return nil }
-        return icon.takeRetainedValue() as URL
     }
 
     private static func deviceSymbol(transport: UInt32, name: String) -> String {

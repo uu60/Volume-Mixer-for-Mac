@@ -11,44 +11,40 @@ struct VolumeMixerApp: App {
     }
 }
 
+/// The status item opens a real NSMenu, with the mixer UI hosted in a menu item's view
+/// (like Background Music). macOS then handles the click, the highlight capsule, placement
+/// under the menu bar, the fade-out and the active appearance exactly like its own menus.
 @MainActor
-final class StatusBarDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+final class StatusBarDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let controller = MixerController()
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-    private let popover = NSPopover()
-    private let contextMenu = NSMenu()
-    private var outsideClickMonitor: Any?
+    private let menu = NSMenu()
+    private let mixerItem = NSMenuItem()
+    private let settingsItem = NSMenuItem()
+    private var hostingView: MenuItemHostingView<MixerMenuView>!
     private var iconSubscription: AnyCancellable?
     private var sizeSubscription: AnyCancellable?
+    private var errorSubscription: AnyCancellable?
     private var visibleRefreshTimer: Timer?
     private var refreshTick = 0
     private var displayedSymbol: String?
-    private var pendingPopoverSize: NSSize?
-    private let statusIconView = PassiveStatusIconView()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        popover.contentSize = NSSize(width: 290, height: 520)
-        popover.behavior = .transient
-        popover.animates = true
-        popover.delegate = self
-        popover.contentViewController = NSHostingController(rootView: MixerMenuView(controller: controller))
+        hostingView = MenuItemHostingView(rootView: MixerMenuView(controller: controller))
+        hostingView.frame.size = hostingView.fittingSize
+        mixerItem.view = hostingView
+        // A view item rather than a plain one, so its hover is the same light gray as the rows
+        // above instead of the accent-colored menu selection.
+        let settingsView = NSHostingView(rootView: MenuActionRow(title: "Sound Settings…") { [weak self] in
+            self?.menu.cancelTracking()
+            self?.controller.openSoundSettings()
+        })
+        settingsView.frame.size = NSSize(width: 290, height: settingsView.fittingSize.height)
+        settingsItem.view = settingsView
 
-        if let button = statusItem.button {
-            button.image = nil
-            statusIconView.frame = button.bounds
-            statusIconView.autoresizingMask = [.width, .height]
-            statusIconView.imageScaling = .scaleProportionallyDown
-            statusIconView.imageAlignment = .alignCenter
-            button.addSubview(statusIconView)
-            button.toolTip = "Volume Mixer"
-            button.target = self
-            button.action = #selector(statusItemClicked)
-            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        }
-
-        let quit = NSMenuItem(title: "Quit Volume Mixer", action: #selector(quitClicked), keyEquivalent: "")
-        quit.target = self
-        contextMenu.addItem(quit)
+        menu.delegate = self
+        menu.autoenablesItems = false
+        statusItem.menu = menu
 
         iconSubscription = controller.$systemVolume
             .combineLatest(controller.$systemMuted, controller.$selectedDeviceID, controller.$devices)
@@ -56,18 +52,22 @@ final class StatusBarDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
                 self?.updateStatusIcon(volume: volume, muted: muted,
                                        device: devices.first { $0.id == deviceID })
             }
+        // The device list changes the view's height; the menu follows its item view's frame.
         sizeSubscription = controller.$devices
             .map(\.count)
             .removeDuplicates()
-            .sink { [weak self] count in
-                guard let self else { return }
-                let newSize = NSSize(width: 290, height: MixerMenuView.panelHeight(deviceCount: count))
-                if self.popover.isShown {
-                    self.pendingPopoverSize = newSize
-                } else if self.popover.contentSize != newSize {
-                    self.popover.contentSize = newSize
-                }
-            }
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.fitMixerView() }
+        // Alerts can't be presented from inside a menu; show errors once it has closed.
+        errorSubscription = controller.$errorMessage
+            .compactMap { $0 }
+            .sink { [weak self] message in self?.showError(message) }
+    }
+
+    private func fitMixerView() {
+        hostingView.layoutSubtreeIfNeeded()
+        let size = hostingView.fittingSize
+        if hostingView.frame.size != size { hostingView.frame.size = size }
     }
 
     private static let headphoneSymbols: Set<String> = [
@@ -96,66 +96,65 @@ final class StatusBarDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
         let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Volume Mixer")?
             .withSymbolConfiguration(.init(pointSize: 15, weight: .regular))
         image?.isTemplate = true
-        statusIconView.image = image
+        statusItem.button?.image = image
         displayedSymbol = symbol
     }
 
-    @objc private func statusItemClicked() {
-        guard let button = statusItem.button else { return }
-        if NSApp.currentEvent?.type == .rightMouseUp {
-            popover.performClose(nil)
-            contextMenu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.minY), in: button)
-        } else if popover.isShown {
-            popover.performClose(nil)
-        } else {
-            controller.refresh()
-            popover.contentViewController?.view.layoutSubtreeIfNeeded()
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            if let window = popover.contentViewController?.view.window {
-                makeKeyWithoutActivating(window)
-            }
-            controller.setPanelVisible(true)
-            refreshTick = 0
-            visibleRefreshTimer?.invalidate()
-            visibleRefreshTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    guard let self, self.popover.isShown else { return }
-                    self.refreshTick += 1
-                    if self.refreshTick.isMultiple(of: 4) {
-                        self.controller.refresh()
-                    } else {
-                        self.controller.refreshProcesses()
-                    }
+    // MARK: NSMenuDelegate
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        if NSApp.currentEvent?.type == .rightMouseDown {
+            // Right-click: just the app's own commands.
+            menu.addItem(withTitle: "Quit Volume Mixer", action: #selector(quitClicked), keyEquivalent: "")
+                .target = self
+            return
+        }
+        controller.refresh()
+        fitMixerView()
+        menu.addItem(mixerItem)
+        menu.addItem(.separator())
+        menu.addItem(settingsItem)
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        guard menu.items.contains(mixerItem) else { return }
+        controller.setPanelVisible(true)
+        refreshTick = 0
+        visibleRefreshTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.refreshTick += 1
+                if self.refreshTick.isMultiple(of: 4) {
+                    self.controller.refresh()
+                } else {
+                    self.controller.refreshProcesses()
                 }
             }
-            outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-                self?.popover.performClose(nil)
-            }
         }
+        // Menus track events in their own run loop mode; .common includes it.
+        RunLoop.main.add(timer, forMode: .common)
+        visibleRefreshTimer = timer
     }
 
-    /// Gives the popover real key status (so its Liquid Glass and controls render as focused)
-    /// without activating the app: the previously frontmost app stays active, keeps its
-    /// menu bar and window appearance, and gets keyboard focus back when the popover closes.
-    /// The glass's focused look is decided by the window server, so it can't be faked.
-    private func makeKeyWithoutActivating(_ window: NSWindow) {
-        guard let panel = window as? NSPanel else { return }
-        panel.styleMask.insert(.nonactivatingPanel)
-        panel.makeKey()
-    }
-
-    func popoverDidClose(_ notification: Notification) {
-        controller.setPanelVisible(false)
+    func menuDidClose(_ menu: NSMenu) {
         visibleRefreshTimer?.invalidate()
         visibleRefreshTimer = nil
-        if let outsideClickMonitor {
-            NSEvent.removeMonitor(outsideClickMonitor)
-            self.outsideClickMonitor = nil
+        controller.setPanelVisible(false)
+    }
+
+    private func showError(_ message: String) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.menu.cancelTracking()
+            let alert = NSAlert()
+            alert.messageText = "Volume Mixer"
+            alert.informativeText = message
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
+            self.controller.errorMessage = nil
         }
-        if let pendingPopoverSize, popover.contentSize != pendingPopoverSize {
-            popover.contentSize = pendingPopoverSize
-        }
-        pendingPopoverSize = nil
     }
 
     @objc private func quitClicked() {
@@ -163,6 +162,49 @@ final class StatusBarDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegat
     }
 }
 
-private final class PassiveStatusIconView: NSImageView {
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+/// Hosts the mixer UI in the menu, and pulls the menu window up against the menu bar the way
+/// the system Sound menu sits: NSMenu leaves a gap of several points below status items.
+final class MenuItemHostingView<Content: View>: NSHostingView<Content> {
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else { return }
+        attachToMenuBar()
+        // The menu may still position its window after adding the view; check once more.
+        DispatchQueue.main.async { [weak self] in self?.attachToMenuBar() }
+    }
+
+    private func attachToMenuBar() {
+        guard let window, let screen = window.screen ?? NSScreen.main else { return }
+        let menuBarBottom = screen.visibleFrame.maxY
+        let gap = menuBarBottom - window.frame.maxY
+        // Only close a small gap under the menu bar; leave menus placed elsewhere alone.
+        guard gap > 0.5, gap < 20 else { return }
+        window.setFrameTopLeftPoint(NSPoint(x: window.frame.minX, y: menuBarBottom))
+    }
+}
+
+/// A menu command drawn like the mixer rows: a light gray rounded highlight on hover.
+private struct MenuActionRow: View {
+    let title: String
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(isHovered ? Color.primary.opacity(0.07) : .clear)
+        )
+        .onHover { isHovered = $0 }
+        .padding(.horizontal, 5)
+        .padding(.vertical, 1)
+        .frame(width: 290)
+    }
 }

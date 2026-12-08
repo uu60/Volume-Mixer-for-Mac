@@ -17,7 +17,6 @@ final class MixerController: ObservableObject {
     @Published var errorMessage: String?
 
     private var volumes: [String: Double]
-    private var lastAudibleVolumes: [String: Double]
     private var sessions: [AudioObjectID: ProcessTapSession] = [:]
     private var activeProcesses: [AudioProcess] = []
     private var keepVisibleUntil: Date = .distantPast
@@ -26,7 +25,6 @@ final class MixerController: ObservableObject {
     private var failedTapIDs: Set<AudioObjectID> = []
     private let defaults = UserDefaults.standard
     private let volumesKey = "rememberedVolumes"
-    private let audibleVolumesKey = "lastAudibleVolumes"
     private let softwareVolumesKey = "softwareOutputVolumes"
     private let softwareMutesKey = "softwareOutputMutes"
     private let propertyQueue = DispatchQueue.main
@@ -41,7 +39,6 @@ final class MixerController: ObservableObject {
 
     init() {
         volumes = defaults.dictionary(forKey: volumesKey) as? [String: Double] ?? [:]
-        lastAudibleVolumes = defaults.dictionary(forKey: audibleVolumesKey) as? [String: Double] ?? [:]
         refresh()
         installDefaultOutputListener()
         installProcessListeners()
@@ -86,29 +83,15 @@ final class MixerController: ObservableObject {
         volumes[process.storageKey] ?? 1
     }
 
-    func isMuted(_ process: AudioProcess) -> Bool {
-        volume(for: process) <= 0.0001
-    }
-
     func setVolume(_ value: Double, for process: AudioProcess) {
         let value = min(max(value, 0), 1)
         volumes[process.storageKey] = value
-        if value > 0.0001 { lastAudibleVolumes[process.storageKey] = value }
         persist()
         if let current = activeProcesses.first(where: { $0.id == process.id }) {
             failedTapIDs.subtract(current.objectIDs)
             apply(value, to: current)
         }
         objectWillChange.send()
-    }
-
-    func toggleMute(for process: AudioProcess) {
-        if isMuted(process) {
-            setVolume(lastAudibleVolumes[process.storageKey] ?? 1, for: process)
-        } else {
-            lastAudibleVolumes[process.storageKey] = max(volume(for: process), 0.05)
-            setVolume(0, for: process)
-        }
     }
 
     func chooseDevice(_ id: AudioObjectID) {
@@ -155,21 +138,6 @@ final class MixerController: ObservableObject {
         let level = volume * (usesSoftwareOutputVolume ? (systemMuted ? 0 : systemVolume) : 1)
         guard level > 0.0001 else { return }
         volumeFeedback.play(volume: Float(min(max(level, 0), 1)))
-    }
-
-    func toggleSystemMute() {
-        if usesSoftwareOutputVolume {
-            systemMuted.toggle()
-            persistSoftwareOutput()
-            failedTapIDs.removeAll()
-            updateAllGains()
-            updateSoftwareRefreshTimer()
-            return
-        }
-        do {
-            try CoreAudioSystem.setOutputMuted(!systemMuted, device: selectedDeviceID)
-            systemMuted.toggle()
-        } catch { show(error) }
     }
 
     func openSoundSettings() {
@@ -324,7 +292,6 @@ final class MixerController: ObservableObject {
 
     private func persist() {
         defaults.set(volumes, forKey: volumesKey)
-        defaults.set(lastAudibleVolumes, forKey: audibleVolumesKey)
     }
 
     private func show(_ error: Error) {
