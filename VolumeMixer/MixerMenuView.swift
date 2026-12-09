@@ -2,6 +2,9 @@ import SwiftUI
 
 struct MixerMenuView: View {
     @ObservedObject var controller: MixerController
+    /// Bumped each time the menu closes, so every control is rebuilt fresh. A slider whose
+    /// drag was cut off by the menu closing never gets its mouse-up and would stay stuck.
+    var generation = 0
     @State private var hoveredDeviceID: UInt32?
     @State private var hoveredProcessID: String?
     @State private var isRefreshHovered = false
@@ -53,6 +56,7 @@ struct MixerMenuView: View {
         .padding(.bottom, 4)
         // Menu windows never become key, so controls would draw inactive (gray sliders).
         .environment(\.controlActiveState, .key)
+        .id(generation)
     }
 
     private var header: some View {

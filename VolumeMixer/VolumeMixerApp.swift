@@ -28,6 +28,9 @@ final class StatusBarDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var visibleRefreshTimer: Timer?
     private var refreshTick = 0
     private var displayedSymbol: String?
+    private var menuGeneration = 0
+    private var isMenuOpen = false
+    private var pendingError: String?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         hostingView = MenuItemHostingView(rootView: MixerMenuView(controller: controller))
@@ -58,7 +61,7 @@ final class StatusBarDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .removeDuplicates()
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.fitMixerView() }
-        // Alerts can't be presented from inside a menu; show errors once it has closed.
+        // Alerts can't be presented from inside a menu; errors wait until it has closed.
         errorSubscription = controller.$errorMessage
             .compactMap { $0 }
             .sink { [weak self] message in self?.showError(message) }
@@ -119,6 +122,7 @@ final class StatusBarDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuWillOpen(_ menu: NSMenu) {
         guard menu.items.contains(mixerItem) else { return }
+        isMenuOpen = true
         controller.setPanelVisible(true)
         refreshTick = 0
         visibleRefreshTimer?.invalidate()
@@ -142,12 +146,25 @@ final class StatusBarDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         visibleRefreshTimer?.invalidate()
         visibleRefreshTimer = nil
         controller.setPanelVisible(false)
+        guard isMenuOpen else { return }
+        isMenuOpen = false
+        // If the menu closed mid-drag, that slider never saw its mouse-up; rebuild the controls.
+        menuGeneration += 1
+        hostingView.rootView = MixerMenuView(controller: controller, generation: menuGeneration)
+        if let pendingError {
+            self.pendingError = nil
+            showError(pendingError)
+        }
     }
 
     private func showError(_ message: String) {
+        // Closing the menu for an alert could cut off a slider drag; wait until it closes.
+        if isMenuOpen {
+            pendingError = message
+            return
+        }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.menu.cancelTracking()
             let alert = NSAlert()
             alert.messageText = "Volume Mixer"
             alert.informativeText = message
