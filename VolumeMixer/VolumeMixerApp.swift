@@ -42,7 +42,7 @@ final class StatusBarDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.menu.cancelTracking()
             self?.controller.openSoundSettings()
         })
-        settingsView.frame.size = NSSize(width: 290, height: settingsView.fittingSize.height)
+        settingsView.frame.size = NSSize(width: MixerMenuView.menuWidth, height: settingsView.fittingSize.height)
         settingsItem.view = settingsView
 
         menu.delegate = self
@@ -222,6 +222,6 @@ private struct MenuActionRow: View {
         .onHover { isHovered = $0 }
         .padding(.horizontal, 5)
         .padding(.vertical, 1)
-        .frame(width: 290)
+        .frame(width: MixerMenuView.menuWidth)
     }
 }

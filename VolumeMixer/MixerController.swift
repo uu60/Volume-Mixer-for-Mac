@@ -23,10 +23,16 @@ final class MixerController: ObservableObject {
     private var softwareRefreshTimer: Timer?
     private var panelVisible = false
     private var failedTapIDs: Set<AudioObjectID> = []
+    /// When each app (by storage key) last started playing, and when it was last heard.
+    /// Persisted, so the list keeps its most-recently-played order across launches.
+    private var playStarted: [String: Double]
+    private var lastHeard: [String: Double]
     private let defaults = UserDefaults.standard
     private let volumesKey = "rememberedVolumes"
     private let softwareVolumesKey = "softwareOutputVolumes"
     private let softwareMutesKey = "softwareOutputMutes"
+    private let playStartedKey = "playStartedTimes"
+    private let lastHeardKey = "lastHeardTimes"
     private let propertyQueue = DispatchQueue.main
     private let volumeFeedback = VolumeFeedbackPlayer()
     private var defaultOutputListener: AudioObjectPropertyListenerBlock?
@@ -39,6 +45,8 @@ final class MixerController: ObservableObject {
 
     init() {
         volumes = defaults.dictionary(forKey: volumesKey) as? [String: Double] ?? [:]
+        playStarted = defaults.dictionary(forKey: playStartedKey) as? [String: Double] ?? [:]
+        lastHeard = defaults.dictionary(forKey: lastHeardKey) as? [String: Double] ?? [:]
         refresh()
         installDefaultOutputListener()
         installProcessListeners()
@@ -130,12 +138,12 @@ final class MixerController: ObservableObject {
 
     /// Plays the same feedback sound macOS uses for volume keys, honoring
     /// System Settings › Sound › "Play feedback when volume is changed".
-    func playVolumeFeedback(volume: Double = 1) {
+    func playVolumeFeedback() {
         // Standard defaults include the global domain, where this setting lives.
         let enabled = defaults.object(forKey: "com.apple.sound.beep.feedback") as? Int ?? 1
-        guard enabled != 0, volume > 0.0001 else { return }
+        guard enabled != 0 else { return }
         // Our own process is never tapped, so apply the software output level here.
-        let level = volume * (usesSoftwareOutputVolume ? (systemMuted ? 0 : systemVolume) : 1)
+        let level = usesSoftwareOutputVolume ? (systemMuted ? 0 : systemVolume) : 1
         guard level > 0.0001 else { return }
         volumeFeedback.play(volume: Float(min(max(level, 0), 1)))
     }
@@ -186,19 +194,45 @@ final class MixerController: ObservableObject {
             let existingIDs = Set(processIDs)
             sessions = sessions.filter { existingIDs.contains($0.key) }
             failedTapIDs.formIntersection(existingIDs)
+            recordPlayback(newProcesses)
             activeProcesses = newProcesses
-            let visibleProcesses: [AudioProcess]
+            var visibleProcesses = newProcesses
             if Date() < keepVisibleUntil {
                 let newKeys = Set(newProcesses.map(\.id))
-                visibleProcesses = (newProcesses + processes.filter { !newKeys.contains($0.id) })
-                    .sorted(by: AudioProcess.listOrder)
-            } else {
-                visibleProcesses = newProcesses
+                visibleProcesses += processes.filter { !newKeys.contains($0.id) }
             }
+            visibleProcesses = ordered(visibleProcesses)
             if processes != visibleProcesses { processes = visibleProcesses }
             restoreRememberedSessions()
         } catch {
             show(error)
+        }
+    }
+
+    /// Notes when apps start and stop playing; persisted only when that changes.
+    private func recordPlayback(_ newProcesses: [AudioProcess]) {
+        let now = Date().timeIntervalSince1970
+        let wasPlaying = Set(activeProcesses.filter(\.isPlaying).map(\.storageKey))
+        let isPlaying = Set(newProcesses.filter(\.isPlaying).map(\.storageKey))
+        guard wasPlaying != isPlaying else { return }
+        for key in isPlaying.subtracting(wasPlaying) {
+            playStarted[key] = now
+            lastHeard[key] = now
+        }
+        for key in wasPlaying.subtracting(isPlaying) { lastHeard[key] = now }
+        defaults.set(playStarted, forKey: playStartedKey)
+        defaults.set(lastHeard, forKey: lastHeardKey)
+    }
+
+    /// Most recently played first: playing apps go straight to the top, newest start first,
+    /// then idle apps by when they were last heard, then never-heard apps by name.
+    private func ordered(_ list: [AudioProcess]) -> [AudioProcess] {
+        list.sorted { lhs, rhs in
+            if lhs.isPlaying != rhs.isPlaying { return lhs.isPlaying }
+            let times = lhs.isPlaying ? playStarted : lastHeard
+            let l = times[lhs.storageKey], r = times[rhs.storageKey]
+            if l != r { return (l ?? 0) > (r ?? 0) }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
         }
     }
 
@@ -333,6 +367,7 @@ final class MixerController: ObservableObject {
             AudioObjectRemovePropertyListenerBlock(objectID, &address, propertyQueue, listener)
             runningOutputListeners.removeValue(forKey: objectID)
         }
+        var addedListener = false
         for objectID in current where runningOutputListeners[objectID] == nil {
             var address = Self.runningOutputAddress()
             let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
@@ -340,6 +375,16 @@ final class MixerController: ObservableObject {
             }
             if AudioObjectAddPropertyListenerBlock(objectID, &address, propertyQueue, listener) == noErr {
                 runningOutputListeners[objectID] = listener
+                addedListener = true
+            }
+        }
+        // A brand-new process object usually starts output just after it appears, and its
+        // IsRunningOutput change isn't reported to a listener added that early. Look again.
+        if addedListener {
+            for delay in [0.3, 1.0, 2.5] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    MainActor.assumeIsolated { self?.scheduleProcessRefresh() }
+                }
             }
         }
     }

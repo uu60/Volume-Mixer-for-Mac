@@ -52,7 +52,7 @@ struct MixerMenuView: View {
             .frame(height: appListHeight)
         }
         // Hosted in a menu item: the menu sizes itself to this view's fitting size.
-        .frame(width: 290)
+        .frame(width: Self.menuWidth)
         .padding(.bottom, 4)
         // Menu windows never become key, so controls would draw inactive (gray sliders).
         .environment(\.controlActiveState, .key)
@@ -149,7 +149,7 @@ struct MixerMenuView: View {
         // stable when an app starts or stops playing; separate sections left stale rows before.
         // Playing apps come first; idle ones are dimmed instead of getting their own header.
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
-                  spacing: 4) {
+                  spacing: 2) {
             ForEach(controller.processes) { process in
                 processRow(process)
             }
@@ -158,8 +158,8 @@ struct MixerMenuView: View {
         .padding(.vertical, 5)
     }
 
-    /// One cell of the two-column grid: a 28pt icon and a short slider, no card,
-    /// a light highlight on hover. Idle apps get a faded icon and slider fill.
+    /// One cell of the two-column grid: a 28pt icon, the app's name over a short slider, no card,
+    /// a light highlight on hover. Apps that are playing get an animated waveform badge.
     private func processRow(_ process: AudioProcess) -> some View {
         HStack(spacing: 6) {
             Group {
@@ -174,33 +174,53 @@ struct MixerMenuView: View {
             }
             .scaledToFit()
             .frame(width: 28, height: 28)
-            .opacity(process.isPlaying ? 1 : 0.5)
-
-            Slider(value: volumeBinding(for: process), in: 0...1) { editing in
-                if !editing { controller.playVolumeFeedback(volume: controller.volume(for: process)) }
+            // Mark apps that are playing rather than dimming idle ones (dimming reads as disabled).
+            .overlay(alignment: .bottomTrailing) {
+                if process.isPlaying { PlayingBadge().offset(x: 3, y: 3) }
             }
-                .tint(process.isPlaying ? Color.accentColor : Color.accentColor.opacity(0.45))
-                .controlSize(.small)
+
+            // Name on top, slider below.
+            VStack(alignment: .leading, spacing: 0) {
+                Text(process.name)
+                    .font(.caption)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .foregroundStyle(.primary)
+                    .padding(.leading, 2)
+                // No feedback sound for per-app volume; full accent color even when idle, so the
+                // slider never looks disabled.
+                Slider(value: volumeBinding(for: process), in: 0...1)
+                    .tint(.accentColor)
+                    .controlSize(.small)
+            }
         }
+        .frame(height: Self.appCellContentHeight)
         .padding(.horizontal, 4)
-        .padding(.vertical, 3)
+        .padding(.vertical, 2)
         .background(
             RoundedRectangle(cornerRadius: 10)
                 .fill(hoveredProcessID == process.id ? Color.primary.opacity(0.07) : .clear)
         )
         .contentShape(RoundedRectangle(cornerRadius: 10))
-        // The name only shows on hover.
+        // Full name for ones too long for the cell.
         .help(process.name)
         .onHover { hoveredProcessID = $0 ? process.id : nil }
     }
 
-    /// Fits the list to its rows (two apps per 34pt row, 4pt apart),
+    /// Fits the list to its rows (two apps per row, 2pt apart),
     /// scrolling only past 260pt.
+    /// About the width of the system Sound menu.
+    static let menuWidth: CGFloat = 310
+
+    /// Name line plus small slider; cells add 2pt above and below.
+    private static let appCellContentHeight: CGFloat = 31
+
     private var appListHeight: CGFloat {
         let processes = controller.processes
         guard !processes.isEmpty else { return 60 }
         let rows = CGFloat((processes.count + 1) / 2)
-        return min(rows * 34 + (rows - 1) * 4 + 10, 260)
+        let cell = Self.appCellContentHeight + 4
+        return min(rows * cell + (rows - 1) * 2 + 10, 260)
     }
 
     private var systemVolumeBinding: Binding<Double> {
@@ -299,5 +319,18 @@ private struct VolumeStepButtonStyle: ButtonStyle {
             .foregroundStyle(!isEnabled ? AnyShapeStyle(Color.secondary.opacity(0.5))
                              : configuration.isPressed ? AnyShapeStyle(Color.primary)
                              : AnyShapeStyle(Color.secondary))
+    }
+}
+
+/// A small accent disc with an animated waveform, shown on the icon of an app that is playing.
+private struct PlayingBadge: View {
+    var body: some View {
+        Image(systemName: "waveform")
+            .font(.system(size: 8, weight: .heavy))
+            .foregroundStyle(.white)
+            .symbolEffect(.variableColor.iterative, options: .repeating)
+            .frame(width: 15, height: 15)
+            .background(Circle().fill(Color.accentColor))
+            .overlay(Circle().strokeBorder(Color(nsColor: .windowBackgroundColor), lineWidth: 1))
     }
 }
