@@ -24,6 +24,8 @@
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Volume Mixer shows the battery level of connected Bluetooth headphones.</string>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Volume Mixer needs system audio access to adjust each app's playback volume.</string>
 	<key>NSHumanReadableCopyright</key>

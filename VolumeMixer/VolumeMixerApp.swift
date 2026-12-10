@@ -119,6 +119,7 @@ final class StatusBarDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         controller.refresh()
+        controller.refreshBluetooth()
         fitMixerView()
         menu.addItem(mixerItem)
         menu.addItem(separatorItem)
@@ -137,6 +138,7 @@ final class StatusBarDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.refreshTick += 1
                 if self.refreshTick.isMultiple(of: 4) {
                     self.controller.refresh()
+                    self.controller.refreshBluetooth()
                 } else {
                     self.controller.refreshProcesses()
                 }

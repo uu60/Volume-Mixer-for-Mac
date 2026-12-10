@@ -15,6 +15,8 @@ final class MixerController: ObservableObject {
     @Published private(set) var canAdjustSystemVolume = false
     @Published private(set) var usesSoftwareOutputVolume = false
     @Published var errorMessage: String?
+    /// Battery level of connected Bluetooth outputs, keyed by device ID.
+    @Published private(set) var bluetoothBattery: [AudioObjectID: Int] = [:]
 
     private var volumes: [String: Double]
     private var sessions: [AudioObjectID: ProcessTapSession] = [:]
@@ -234,6 +236,18 @@ final class MixerController: ObservableObject {
             if l != r { return (l ?? 0) > (r ?? 0) }
             return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
         }
+    }
+
+    /// Reads Bluetooth headphone battery levels. Called while the menu is open, so the
+    /// Bluetooth permission prompt only appears when someone looks at the menu.
+    func refreshBluetooth() {
+        var levels: [AudioObjectID: Int] = [:]
+        for device in devices {
+            guard let address = device.bluetoothAddress,
+                  let level = BluetoothAudio.battery(address: address) else { continue }
+            levels[device.id] = level
+        }
+        if bluetoothBattery != levels { bluetoothBattery = levels }
     }
 
     func quit() {

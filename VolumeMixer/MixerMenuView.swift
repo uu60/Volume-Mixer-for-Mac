@@ -107,41 +107,48 @@ struct MixerMenuView: View {
                 .padding(.leading, 4)
             // 32pt pitch, like the system Sound menu.
             VStack(spacing: 0) {
-                    ForEach(controller.devices) { device in
-                        let isSelected = device.id == controller.selectedDeviceID
-                        Button { controller.chooseDevice(device.id) } label: {
-                            HStack(spacing: 9) {
-                                // Control Center style: the selected device gets a filled disc
-                                // (white with an accent symbol in Dark Mode, accent with a white
-                                // symbol in Light Mode); the others a translucent gray disc.
-                                let dark = colorScheme == .dark
-                                Image(systemName: device.symbolName)
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(isSelected ? (dark ? Color.accentColor : Color.white) : Color.primary)
-                                    .frame(width: 26, height: 26)
-                                    .background(
-                                        Circle().fill(isSelected ? (dark ? Color.white : Color.accentColor)
-                                                                 : Color.primary.opacity(0.1))
-                                    )
-                                Text(device.name).lineLimit(1)
-                                Spacer(minLength: 0)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 3)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10)
-                                .fill(hoveredDeviceID == device.id ? Color.primary.opacity(0.07) : .clear)
-                        )
-                        .onHover { hoveredDeviceID = $0 ? device.id : nil }
-                    }
+                ForEach(controller.devices) { device in
+                    deviceRow(device)
+                }
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
+    }
+
+    private func deviceRow(_ device: AudioOutputDevice) -> some View {
+        let isSelected = device.id == controller.selectedDeviceID
+        return Button { controller.chooseDevice(device.id) } label: {
+            HStack(spacing: 9) {
+                // Control Center style: the selected device gets a filled disc
+                // (white with an accent symbol in Dark Mode, accent with a white
+                // symbol in Light Mode); the others a translucent gray disc.
+                let dark = colorScheme == .dark
+                Image(systemName: device.symbolName)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(isSelected ? (dark ? Color.accentColor : Color.white) : Color.primary)
+                    .frame(width: 26, height: 26)
+                    .background(
+                        Circle().fill(isSelected ? (dark ? Color.white : Color.accentColor)
+                                                 : Color.primary.opacity(0.1))
+                    )
+                Text(device.name).lineLimit(1).truncationMode(.tail)
+                Spacer(minLength: 6)
+                if let battery = controller.bluetoothBattery[device.id] {
+                    BatteryLabel(percent: battery)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 3)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(hoveredDeviceID == device.id ? Color.primary.opacity(0.07) : .clear)
+        )
+        .onHover { hoveredDeviceID = $0 ? device.id : nil }
     }
 
     private var processList: some View {
@@ -209,20 +216,24 @@ struct MixerMenuView: View {
         .onHover { hoveredProcessID = $0 ? process.id : nil }
     }
 
-    /// Fits the list to its rows (two apps per row, 2pt apart),
-    /// scrolling only past 260pt.
     /// About the width of the system Sound menu.
     static let menuWidth: CGFloat = 310
 
     /// Name line plus small slider; cells add 2pt above and below.
     private static let appCellContentHeight: CGFloat = 33
 
+    /// Fits the list to all its rows (two apps per row, 2pt apart), so the menu grows with
+    /// the apps. It scrolls only if the menu would otherwise run off the bottom of the screen.
     private var appListHeight: CGFloat {
         let processes = controller.processes
         guard !processes.isEmpty else { return 60 }
         let rows = CGFloat((processes.count + 1) / 2)
         let cell = Self.appCellContentHeight + 4
-        return min(rows * cell + (rows - 1) * 2 + 10, 260)
+        let fitted = rows * cell + (rows - 1) * 2 + 10
+        // Room left on screen after the Sound, Output and Settings parts.
+        let screenHeight = NSScreen.main?.visibleFrame.height ?? 800
+        let otherParts = 190 + CGFloat(controller.devices.count) * 32
+        return min(fitted, max(screenHeight - otherParts - 20, 120))
     }
 
     private var systemVolumeBinding: Binding<Double> {
@@ -334,5 +345,31 @@ private struct PlayingBadge: View {
             .frame(width: 15, height: 15)
             .background(Circle().fill(Color.accentColor))
             .overlay(Circle().strokeBorder(Color(nsColor: .windowBackgroundColor), lineWidth: 1))
+    }
+}
+
+/// "69%" and a battery glyph, as at the end of the system Sound menu's headphone row.
+private struct BatteryLabel: View {
+    let percent: Int
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text("\(percent)%")
+                .font(.system(size: 12).monospacedDigit())
+                .foregroundStyle(.secondary)
+            Image(systemName: symbol)
+                .font(.system(size: 13))
+                .foregroundStyle(percent <= 20 ? Color.red : Color.secondary)
+        }
+    }
+
+    private var symbol: String {
+        switch percent {
+        case ..<13: "battery.0percent"
+        case ..<38: "battery.25percent"
+        case ..<63: "battery.50percent"
+        case ..<88: "battery.75percent"
+        default: "battery.100percent"
+        }
     }
 }

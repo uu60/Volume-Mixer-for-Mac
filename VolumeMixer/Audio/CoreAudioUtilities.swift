@@ -2,6 +2,7 @@ import AppKit
 import AudioToolbox
 import CoreAudio
 import Foundation
+import IOBluetooth
 
 struct AudioProcess: Identifiable, Equatable {
     let id: String
@@ -31,6 +32,8 @@ struct AudioOutputDevice: Identifiable, Hashable {
     let uid: String
     let name: String
     let symbolName: String
+    /// "70-F9-4A-BC-A7-19" for Bluetooth outputs (taken from the device UID), else nil.
+    let bluetoothAddress: String?
 }
 
 enum AudioHardwareError: LocalizedError {
@@ -209,8 +212,11 @@ enum CoreAudioSystem {
                   let name = try? stringProperty(object: id, selector: kAudioObjectPropertyName)
             else { return nil }
             guard name != "Volume Mixer Private Device" else { return nil }
+            let isBluetooth = transport == kAudioDeviceTransportTypeBluetooth
+                || transport == kAudioDeviceTransportTypeBluetoothLE
             return AudioOutputDevice(id: id, uid: uid, name: name,
-                                     symbolName: deviceSymbol(transport: transport, name: name))
+                                     symbolName: deviceSymbol(transport: transport, name: name),
+                                     bluetoothAddress: isBluetooth ? bluetoothAddress(fromUID: uid) : nil)
         }
         .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
@@ -241,6 +247,12 @@ enum CoreAudioSystem {
         let main = (try? stringProperty(object: device.id, selector: kAudioAggregateDevicePropertyMainSubDevice))
             .flatMap { uids.contains($0) ? $0 : nil } ?? first
         return (main, uids)
+    }
+
+    /// Bluetooth audio device UIDs look like "70-F9-4A-BC-A7-19:output".
+    private static func bluetoothAddress(fromUID uid: String) -> String? {
+        let address = String(uid.prefix { $0 != ":" })
+        return address.count == 17 && address.filter({ $0 == "-" }).count == 5 ? address : nil
     }
 
     private static func deviceSymbol(transport: UInt32, name: String) -> String {
@@ -403,5 +415,29 @@ enum CoreAudioSystem {
         }
         guard status == noErr else { throw AudioHardwareError.status(status, "Read audio name") }
         return value as String
+    }
+}
+
+// MARK: - Bluetooth headphones
+
+/// Battery level of Bluetooth headphones, through IOBluetoothDevice properties that macOS
+/// fills in for its own Bluetooth menu. They are not public API, so each is checked first and
+/// a missing one just hides the level.
+enum BluetoothAudio {
+    /// A single battery level, or the lower of the two earbuds; nil when unknown.
+    static func battery(address: String) -> Int? {
+        guard let device = IOBluetoothDevice(addressString: address), device.isConnected() else { return nil }
+        if let single = byte(device, "batteryPercentSingle"), single > 0 { return Int(single) }
+        let buds = ["batteryPercentLeft", "batteryPercentRight"]
+            .compactMap { byte(device, $0) }
+            .filter { $0 > 0 }
+        return buds.min().map(Int.init)
+    }
+
+    private static func byte(_ device: IOBluetoothDevice, _ name: String) -> UInt8? {
+        let selector = NSSelectorFromString(name)
+        guard device.responds(to: selector) else { return nil }
+        typealias Getter = @convention(c) (AnyObject, Selector) -> UInt8
+        return unsafeBitCast(device.method(for: selector), to: Getter.self)(device, selector)
     }
 }
