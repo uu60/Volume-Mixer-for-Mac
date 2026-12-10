@@ -21,6 +21,7 @@ final class StatusBarDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let menu = NSMenu()
     private let mixerItem = NSMenuItem()
     private let settingsItem = NSMenuItem()
+    private let separatorItem = NSMenuItem()
     private var hostingView: MenuItemHostingView<MixerMenuView>!
     private var iconSubscription: AnyCancellable?
     private var sizeSubscription: AnyCancellable?
@@ -44,6 +45,10 @@ final class StatusBarDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         })
         settingsView.frame.size = NSSize(width: MixerMenuView.menuWidth, height: settingsView.fittingSize.height)
         settingsItem.view = settingsView
+        // The system Sound menu's last separator is inset only slightly; NSMenu's own is wider.
+        let separatorView = NSHostingView(rootView: MenuSeparator())
+        separatorView.frame.size = NSSize(width: MixerMenuView.menuWidth, height: separatorView.fittingSize.height)
+        separatorItem.view = separatorView
 
         menu.delegate = self
         menu.autoenablesItems = false
@@ -116,7 +121,7 @@ final class StatusBarDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.refresh()
         fitMixerView()
         menu.addItem(mixerItem)
-        menu.addItem(.separator())
+        menu.addItem(separatorItem)
         menu.addItem(settingsItem)
     }
 
@@ -223,5 +228,15 @@ private struct MenuActionRow: View {
         .padding(.horizontal, 5)
         .padding(.vertical, 1)
         .frame(width: MixerMenuView.menuWidth)
+    }
+}
+
+/// A separator line inset 4pt from the menu's sides, like the system Sound menu's last one.
+private struct MenuSeparator: View {
+    var body: some View {
+        Divider()
+            .padding(.horizontal, 4)
+            .padding(.vertical, 5)
+            .frame(width: MixerMenuView.menuWidth)
     }
 }

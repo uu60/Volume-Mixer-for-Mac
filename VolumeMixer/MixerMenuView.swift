@@ -13,9 +13,9 @@ struct MixerMenuView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            Divider()
+            Divider().padding(.horizontal, 14) // Inset to the content, like the system menu.
             outputSection
-            Divider()
+            Divider().padding(.horizontal, 14) // Inset to the content, like the system menu.
             HStack {
                 Text("Apps").font(.headline)
                 Spacer()
@@ -181,12 +181,14 @@ struct MixerMenuView: View {
 
             // Name on top, slider below.
             VStack(alignment: .leading, spacing: 0) {
+                // Names too long for the column end in "…"; the full name shows on hover.
                 Text(process.name)
-                    .font(.caption)
+                    .font(.system(size: 12))
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .foregroundStyle(.primary)
                     .padding(.leading, 2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 // No feedback sound for per-app volume; full accent color even when idle, so the
                 // slider never looks disabled.
                 Slider(value: volumeBinding(for: process), in: 0...1)
@@ -213,7 +215,7 @@ struct MixerMenuView: View {
     static let menuWidth: CGFloat = 310
 
     /// Name line plus small slider; cells add 2pt above and below.
-    private static let appCellContentHeight: CGFloat = 31
+    private static let appCellContentHeight: CGFloat = 33
 
     private var appListHeight: CGFloat {
         let processes = controller.processes
